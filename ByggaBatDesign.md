@@ -11,6 +11,14 @@ snippets for them: reading code fluently, debugging by hypothesis, reviewing
 and critiquing (including AI-generated) code, and decomposing vague problems
 into verifiable pieces.
 
+The prototype also offers Go practice. Students select Python or Go in a
+browser-associated profile; the exercise bank, imported and generated
+problems, and AI feedback carry the exercise language. Existing exercises
+default to Python. Profiles are not authenticated accounts and do not yet
+follow a student across devices. The curriculum and notional-machine
+discussion below is specifically the Python design; Go examples do not imply
+that a complete Go curriculum has been designed.
+
 The core premise: writing small loops and functions from scratch is no longer
 the differentiating skill for a working programmer. What differentiates a
 senior engineer — reading unfamiliar code fast, spotting subtle bugs,
