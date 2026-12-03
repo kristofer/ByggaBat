@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
@@ -17,6 +19,7 @@ import (
 type Exercise struct {
 	ID       int64
 	Title    string
+	Language string
 	Level    string
 	Week     int
 	Skill    string
@@ -89,6 +92,7 @@ func openDatabase(path string) (*sql.DB, error) {
 func (a *app) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", a.studentHome)
+	mux.HandleFunc("POST /profile/language", a.updateLanguage)
 	mux.HandleFunc("GET /exercises/{id}", a.exercisePage)
 	mux.HandleFunc("POST /attempts", a.submitAttempt)
 	mux.HandleFunc("GET /instructor", a.instructorHome)
@@ -100,12 +104,65 @@ func (a *app) routes() http.Handler {
 }
 
 func (a *app) studentHome(w http.ResponseWriter, r *http.Request) {
+	language := "Python"
+	if cookie, err := r.Cookie("student_profile"); err == nil {
+		err = a.db.QueryRow(`SELECT language FROM student_profiles WHERE id = ?`, cookie.Value).Scan(&language)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "Could not load student profile", http.StatusInternalServerError)
+			return
+		}
+	}
 	exercises, err := listExercises(a.db)
 	if err != nil {
 		http.Error(w, "Could not load exercises", http.StatusInternalServerError)
 		return
 	}
-	a.render(w, "student.html", exercises)
+	filtered := make([]Exercise, 0)
+	for _, exercise := range exercises {
+		if exercise.Language == language {
+			filtered = append(filtered, exercise)
+		}
+	}
+	a.render(w, "student.html", struct {
+		Language  string
+		Exercises []Exercise
+	}{language, filtered})
+}
+
+func (a *app) updateLanguage(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1024)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid form", http.StatusBadRequest)
+		return
+	}
+	language := r.FormValue("language")
+	if language != "Python" && language != "Go" {
+		http.Error(w, "Choose Python or Go", http.StatusBadRequest)
+		return
+	}
+	var id string
+	if cookie, err := r.Cookie("student_profile"); err == nil {
+		err = a.db.QueryRow(`SELECT id FROM student_profiles WHERE id = ?`, cookie.Value).Scan(&id)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "Could not load student profile", http.StatusInternalServerError)
+			return
+		}
+	}
+	if id == "" {
+		token := make([]byte, 32)
+		if _, err := rand.Read(token); err != nil {
+			http.Error(w, "Could not create student profile", http.StatusInternalServerError)
+			return
+		}
+		id = hex.EncodeToString(token)
+	}
+	if _, err := a.db.Exec(`INSERT INTO student_profiles (id, language) VALUES (?, ?)
+		ON CONFLICT(id) DO UPDATE SET language = excluded.language`, id, language); err != nil {
+		http.Error(w, "Could not save student profile", http.StatusInternalServerError)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: "student_profile", Value: id, Path: "/", MaxAge: 365 * 24 * 60 * 60, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode})
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (a *app) exercisePage(w http.ResponseWriter, r *http.Request) {
@@ -227,13 +284,21 @@ func (a *app) generateExercise(w http.ResponseWriter, r *http.Request) {
 	reference := strings.TrimSpace(r.FormValue("reference"))
 	week := strings.TrimSpace(r.FormValue("week"))
 	skill := strings.TrimSpace(r.FormValue("skill"))
+	language := r.FormValue("language")
+	if language == "" {
+		language = "Python"
+	}
+	if language != "Python" && language != "Go" {
+		http.Error(w, "Choose Python or Go", http.StatusBadRequest)
+		return
+	}
 	weekNumber, weekErr := strconv.Atoi(week)
 	if reference == "" || len(reference) > 12000 || skill == "" || len(skill) > 120 ||
 		weekErr != nil || weekNumber < 1 || weekNumber > 12 {
 		http.Error(w, "Provide a reference solution (up to 12,000 characters), week, and skill", http.StatusBadRequest)
 		return
 	}
-	generated, err := a.anthropic.generate(r.Context(), week, skill, reference)
+	generated, err := a.anthropic.generate(r.Context(), language, week, skill, reference)
 	if err != nil {
 		http.Error(w, "Could not generate an exercise: "+err.Error(), http.StatusBadGateway)
 		return
@@ -243,9 +308,9 @@ func (a *app) generateExercise(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := a.db.Exec(`INSERT INTO exercises
-		(title, level, week, skill, prompt, code, hint, solution)
-		VALUES (?, 'Instructor generated', ?, ?, ?, ?, ?, ?)`,
-		generated.Title, generated.Week, generated.Skill, generated.Prompt,
+		(title, language, level, week, skill, prompt, code, hint, solution)
+		VALUES (?, ?, 'Instructor generated', ?, ?, ?, ?, ?, ?)`,
+		generated.Title, language, generated.Week, generated.Skill, generated.Prompt,
 		generated.Code, generated.Hint, generated.Solution)
 	if err != nil {
 		http.Error(w, "Could not save generated exercise", http.StatusInternalServerError)
@@ -286,7 +351,7 @@ func (a *app) render(w http.ResponseWriter, name string, data any) {
 }
 
 func listExercises(db *sql.DB) ([]Exercise, error) {
-	rows, err := db.Query(`SELECT id, title, level, week, skill, prompt, code, hint, solution
+	rows, err := db.Query(`SELECT id, title, language, level, week, skill, prompt, code, hint, solution
 		FROM exercises ORDER BY week, id`)
 	if err != nil {
 		return nil, err
@@ -295,7 +360,7 @@ func listExercises(db *sql.DB) ([]Exercise, error) {
 	exercises := make([]Exercise, 0)
 	for rows.Next() {
 		var exercise Exercise
-		if err := rows.Scan(&exercise.ID, &exercise.Title, &exercise.Level, &exercise.Week,
+		if err := rows.Scan(&exercise.ID, &exercise.Title, &exercise.Language, &exercise.Level, &exercise.Week,
 			&exercise.Skill, &exercise.Prompt, &exercise.Code, &exercise.Hint, &exercise.Solution); err != nil {
 			return nil, err
 		}
@@ -306,8 +371,8 @@ func listExercises(db *sql.DB) ([]Exercise, error) {
 
 func getExercise(db *sql.DB, id string) (Exercise, error) {
 	var exercise Exercise
-	err := db.QueryRow(`SELECT id, title, level, week, skill, prompt, code, hint, solution
-		FROM exercises WHERE id = ?`, id).Scan(&exercise.ID, &exercise.Title, &exercise.Level,
+	err := db.QueryRow(`SELECT id, title, language, level, week, skill, prompt, code, hint, solution
+		FROM exercises WHERE id = ?`, id).Scan(&exercise.ID, &exercise.Title, &exercise.Language, &exercise.Level,
 		&exercise.Week, &exercise.Skill, &exercise.Prompt, &exercise.Code, &exercise.Hint, &exercise.Solution)
 	return exercise, err
 }
