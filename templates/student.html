@@ -16,11 +16,23 @@
     <section class="intro">
       <p class="eyebrow">Read · reason · review</p>
       <h1>Practice finding what code gets wrong.</h1>
-      <p>Start with a short Python example, then explore larger codebases. Explain your reasoning; the goal is understanding, not just the answer.</p>
+      <p>Start with a short {{.Language}} example, then explore larger codebases. Explain your reasoning; the goal is understanding, not just the answer.</p>
+    </section>
+    <section class="work-panel">
+      <h2>Student profile</h2>
+      <form action="/profile/language" method="post">
+        <label for="language">Practice language</label>
+        <select id="language" name="language">
+          <option value="Python" {{if eq .Language "Python"}}selected{{end}}>Python</option>
+          <option value="Go" {{if eq .Language "Go"}}selected{{end}}>Go</option>
+        </select>
+        <button type="submit">Save preference</button>
+      </form>
+      <p class="section-note">Your preference is saved for this browser.</p>
     </section>
     <h2>Beginner examples</h2>
     <div class="exercise-grid">
-      {{range .}}{{if eq .Level "Beginner"}}
+      {{range .Exercises}}{{if eq .Level "Beginner"}}
       <a class="exercise-card" href="/exercises/{{.ID}}">
         <span class="tag">Week {{.Week}} · {{.Skill}}</span>
         <h3>{{.Title}}</h3>
@@ -32,7 +44,7 @@
     <h2>Medium codebases</h2>
     <p class="section-note">Read each small module as a whole. Use a tutor hint, diagnose the flaw, or review a proposed change.</p>
     <div class="exercise-grid">
-      {{range .}}{{if or (eq .Level "Medium") (eq .Level "Instructor generated")}}
+      {{range .Exercises}}{{if or (eq .Level "Medium") (eq .Level "Instructor generated")}}
       <a class="exercise-card" href="/exercises/{{.ID}}">
         <span class="tag">{{.Level}} · Week {{.Week}} · {{.Skill}}</span>
         <h3>{{.Title}}</h3>
@@ -42,6 +54,6 @@
       {{end}}{{end}}
     </div>
   </main>
-  <footer>ByggaBat · Python reading and debugging practice</footer>
+  <footer>ByggaBat · Python and Go reading and debugging practice</footer>
 </body>
 </html>

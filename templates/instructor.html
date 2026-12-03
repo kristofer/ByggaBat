@@ -22,11 +22,16 @@
       <h2>Generate a flawed variant</h2>
       <p>Provide a reference solution and target skill. ByggaBat asks Anthropic to introduce one plausible bug and returns an instructor-reviewed exercise.</p>
       <form hx-post="/instructor/generate" hx-target="#generate-feedback" hx-swap="innerHTML">
+        <label for="language">Exercise language</label>
+        <select id="language" name="language">
+          <option value="Python">Python</option>
+          <option value="Go">Go</option>
+        </select>
         <label for="week">Target curriculum week</label>
         <input id="week" name="week" type="number" min="1" max="12" value="5" required>
         <label for="skill">Skill to practice</label>
         <input id="skill" name="skill" maxlength="120" required placeholder="e.g. mutable default arguments">
-        <label for="reference">Reference Python code</label>
+        <label for="reference">Reference code in the selected language</label>
         <textarea id="reference" name="reference" rows="8" maxlength="12000" required placeholder="Paste a reference solution to adapt"></textarea>
         <button type="submit">Generate exercise</button>
       </form>
@@ -50,7 +55,7 @@
     <div class="exercise-grid">
       {{range .Exercises}}
       <a class="exercise-card" href="/instructor/exercises/{{.ID}}">
-        <span class="tag">{{.Level}} · Week {{.Week}}</span>
+        <span class="tag">{{.Language}} · {{.Level}} · Week {{.Week}}</span>
         <h3>{{.Title}}</h3>
         <p>{{.Skill}}</p>
         <span class="card-link">View instructor notes →</span>

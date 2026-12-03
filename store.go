@@ -10,6 +10,7 @@ import (
 
 type problemDefinition struct {
 	Title    string `json:"title"`
+	Language string `json:"language"`
 	Level    string `json:"level"`
 	Week     int    `json:"week"`
 	Skill    string `json:"skill"`
@@ -24,6 +25,7 @@ func createSchema(db *sql.DB) error {
 		CREATE TABLE IF NOT EXISTS exercises (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			title TEXT NOT NULL UNIQUE,
+			language TEXT NOT NULL DEFAULT 'Python' CHECK (language IN ('Python', 'Go')),
 			level TEXT NOT NULL,
 			week INTEGER NOT NULL,
 			skill TEXT NOT NULL,
@@ -32,6 +34,10 @@ func createSchema(db *sql.DB) error {
 			hint TEXT NOT NULL,
 			solution TEXT NOT NULL,
 			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+		CREATE TABLE IF NOT EXISTS student_profiles (
+			id TEXT PRIMARY KEY,
+			language TEXT NOT NULL CHECK (language IN ('Python', 'Go'))
 		);
 		CREATE TABLE IF NOT EXISTS attempts (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -42,6 +48,32 @@ func createSchema(db *sql.DB) error {
 			feedback TEXT NOT NULL,
 			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 		);`)
+	if err != nil {
+		return err
+	}
+	rows, err := db.Query(`PRAGMA table_info(exercises)`)
+	if err != nil {
+		return err
+	}
+	hasLanguage := false
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			rows.Close()
+			return err
+		}
+		hasLanguage = hasLanguage || name == "language"
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	if !hasLanguage {
+		_, err = db.Exec(`ALTER TABLE exercises ADD COLUMN language TEXT NOT NULL DEFAULT 'Python' CHECK (language IN ('Python', 'Go'))`)
+	}
 	return err
 }
 
@@ -232,16 +264,136 @@ print(python.enrollment_count(), maya.courses)`,
 		},
 	}
 
+	seeds = append(seeds, []Exercise{
+		{
+			Language: "Go", Title: "Go: an empty ratings slice", Level: "Beginner", Week: 1, Skill: "Slices and edge cases",
+			Prompt: "This function should return the average rating, or 0 for an empty slice. Explain what happens with no ratings.",
+			Code: `func average(ratings []int) int {
+    total := 0
+    for _, rating := range ratings {
+        total += rating
+    }
+    return total / len(ratings)
+}`,
+			Hint: "What is the length of an empty slice?", Solution: "Integer division by zero panics. Return 0 when the slice is empty, and test both empty and non-empty slices.",
+		},
+		{
+			Language: "Go", Title: "Go: count the even numbers", Level: "Beginner", Week: 2, Skill: "Loops and modulo",
+			Prompt: "This function should count even values. Trace the condition for 2 and 3.",
+			Code: `func countEven(numbers []int) int {
+    count := 0
+    for _, n := range numbers {
+        if n%2 == 1 {
+            count++
+        }
+    }
+    return count
+}`,
+			Hint: "What remainder does an even number have?", Solution: "The condition counts odd values instead of even values. Compare the remainder with 0 and test both kinds of number.",
+		},
+		{
+			Language: "Go", Title: "Go: member discount", Level: "Beginner", Week: 3, Skill: "Functions and comparisons",
+			Prompt: "Members spending 100 or more receive 10% off. What happens at exactly 100?",
+			Code: `func totalAfterDiscount(total float64, member bool) float64 {
+    if member && total > 100 {
+        return total * 0.9
+    }
+    return total
+}`,
+			Hint: "Compare the boundary with the operator.", Solution: "The strict comparison excludes 100. Use >= and test below, at, and above the boundary.",
+		},
+		{
+			Language: "Go", Title: "Go: review summaries", Level: "Medium", Week: 5, Skill: "Maps and empty slices",
+			Prompt: "A missing business should have an average rating of 0. Explain the failure.",
+			Code: `func averageRating(reviews map[string][]int, name string) int {
+    ratings := reviews[name]
+    total := 0
+    for _, rating := range ratings {
+        total += rating
+    }
+    return total / len(ratings)
+}`,
+			Hint: "What does a missing map key return?", Solution: "A missing key yields a nil slice with length zero, so division panics. Check the length first and test a missing business.",
+		},
+		{
+			Language: "Go", Title: "Go: inventory updates", Level: "Medium", Week: 6, Skill: "Maps and iteration",
+			Prompt: "Remove discontinued products while leaving active inventory untouched. Why does this function fail?",
+			Code: `func discontinue(stock map[string]int, products []string) {
+    for _, product := range products {
+        if _, found := stock[product]; !found {
+            delete(stock, product)
+        }
+    }
+}`,
+			Hint: "When is found true?", Solution: "The condition deletes only absent products. Delete the requested keys directly or check found; test both existing and missing products.",
+		},
+		{
+			Language: "Go", Title: "Go: overdue loans", Level: "Medium", Week: 7, Skill: "Structs and comparisons",
+			Prompt: "A loan is overdue only if its due day is before today and it has not been returned. Find the error.",
+			Code: `type Loan struct {
+    DueDay int
+    Returned bool
+}
+
+func overdue(loans []Loan, today int) []Loan {
+    var result []Loan
+    for _, loan := range loans {
+        if loan.DueDay <= today {
+            result = append(result, loan)
+        }
+    }
+    return result
+}`,
+			Hint: "Check both requirements in the condition.", Solution: "The code includes loans due today and returned loans. Use a strict comparison and check Returned; test both boundaries.",
+		},
+		{
+			Language: "Go", Title: "Go: expense totals", Level: "Medium", Week: 8, Skill: "Maps and aggregation",
+			Prompt: "Total positive expenses per category, excluding refunds. Why is the total wrong?",
+			Code: `type Expense struct {
+    Category string
+    Amount int
+}
+
+func totals(expenses []Expense) map[string]int {
+    result := make(map[string]int)
+    for _, expense := range expenses {
+        result[expense.Category] += expense.Amount
+    }
+    return result
+}`,
+			Hint: "How is a negative amount handled?", Solution: "Refunds are included in totals. Skip negative amounts and test a category with a purchase and a refund.",
+		},
+		{
+			Language: "Go", Title: "Go: enrollment tracker", Level: "Medium", Week: 8, Skill: "Slices and state",
+			Prompt: "Each student should be counted once in a course, even after repeated enrollment. Find the bug.",
+			Code: `type Course struct {
+    Students []string
+}
+
+func (c *Course) Enroll(student string) {
+    c.Students = append(c.Students, student)
+}
+
+func (c *Course) Count() int {
+    return len(c.Students)
+}`,
+			Hint: "What happens when Enroll is called twice with the same name?", Solution: "Enroll appends duplicates. Check membership before appending or use a set, and test repeated enrollment.",
+		},
+	}...)
+
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	for _, exercise := range seeds {
+		if exercise.Language == "" {
+			exercise.Language = "Python"
+		}
 		_, err := tx.Exec(`INSERT INTO exercises
-			(title, level, week, skill, prompt, code, hint, solution)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(title) DO NOTHING`,
-			exercise.Title, exercise.Level, exercise.Week, exercise.Skill,
+			(title, language, level, week, skill, prompt, code, hint, solution)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(title) DO NOTHING`,
+			exercise.Title, exercise.Language, exercise.Level, exercise.Week, exercise.Skill,
 			exercise.Prompt, exercise.Code, exercise.Hint, exercise.Solution)
 		if err != nil {
 			return fmt.Errorf("seed %q: %w", exercise.Title, err)
@@ -266,6 +418,13 @@ func decodeProblems(reader io.Reader) ([]problemDefinition, error) {
 	for i := range problems {
 		problem := &problems[i]
 		problem.Title = strings.TrimSpace(problem.Title)
+		problem.Language = strings.TrimSpace(problem.Language)
+		if problem.Language == "" {
+			problem.Language = "Python"
+		}
+		if problem.Language != "Python" && problem.Language != "Go" {
+			return nil, fmt.Errorf("problem %d language must be Python or Go", i+1)
+		}
 		problem.Level = strings.TrimSpace(problem.Level)
 		problem.Skill = strings.TrimSpace(problem.Skill)
 		if problem.Title == "" || problem.Level == "" || problem.Week < 1 ||
@@ -288,9 +447,9 @@ func importProblems(db *sql.DB, problems []problemDefinition) (int, error) {
 	inserted := 0
 	for _, problem := range problems {
 		result, err := tx.Exec(`INSERT INTO exercises
-			(title, level, week, skill, prompt, code, hint, solution)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(title) DO NOTHING`,
-			problem.Title, problem.Level, problem.Week, problem.Skill,
+			(title, language, level, week, skill, prompt, code, hint, solution)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(title) DO NOTHING`,
+			problem.Title, problem.Language, problem.Level, problem.Week, problem.Skill,
 			problem.Prompt, problem.Code, problem.Hint, problem.Solution)
 		if err != nil {
 			return 0, fmt.Errorf("import %q: %w", problem.Title, err)

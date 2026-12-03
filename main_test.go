@@ -10,6 +10,8 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -29,6 +31,150 @@ func testApp(t *testing.T) (*app, *sql.DB) {
 	return a, db
 }
 
+func TestStudentLanguagePreference(t *testing.T) {
+	a, db := testApp(t)
+	handler := a.routes()
+	request := httptest.NewRequest(http.MethodPost, "/profile/language", strings.NewReader("language=Go"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusSeeOther || len(response.Result().Cookies()) != 1 {
+		t.Fatalf("saving preference returned %d and %d cookies", response.Code, len(response.Result().Cookies()))
+	}
+	cookie := response.Result().Cookies()[0]
+	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
+		t.Fatal("profile cookie lacks expected protections")
+	}
+	var language string
+	if err := db.QueryRow(`SELECT language FROM student_profiles WHERE id = ?`, cookie.Value).Scan(&language); err != nil || language != "Go" {
+		t.Fatalf("saved language = %q, err = %v", language, err)
+	}
+	pageRequest := httptest.NewRequest(http.MethodGet, "/", nil)
+	pageRequest.AddCookie(cookie)
+	page := httptest.NewRecorder()
+	handler.ServeHTTP(page, pageRequest)
+	if !strings.Contains(page.Body.String(), "Go: an empty ratings slice") || strings.Contains(page.Body.String(), ">An empty ratings list<") {
+		t.Fatal("Go profile did not filter the exercise list")
+	}
+	other := httptest.NewRecorder()
+	handler.ServeHTTP(other, httptest.NewRequest(http.MethodGet, "/", nil))
+	if !strings.Contains(other.Body.String(), ">An empty ratings list<") || strings.Contains(other.Body.String(), "Go: an empty ratings slice") {
+		t.Fatal("another browser did not retain the default Python list")
+	}
+	invalid := httptest.NewRequest(http.MethodPost, "/profile/language", strings.NewReader("language=Java"))
+	invalid.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	invalid.AddCookie(cookie)
+	rejected := httptest.NewRecorder()
+	handler.ServeHTTP(rejected, invalid)
+	if rejected.Code != http.StatusBadRequest {
+		t.Fatalf("invalid language returned %d", rejected.Code)
+	}
+	if err := db.QueryRow(`SELECT language FROM student_profiles WHERE id = ?`, cookie.Value).Scan(&language); err != nil || language != "Go" {
+		t.Fatalf("invalid update changed preference: %q, %v", language, err)
+	}
+	switchBack := httptest.NewRequest(http.MethodPost, "/profile/language", strings.NewReader("language=Python"))
+	switchBack.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	switchBack.AddCookie(cookie)
+	updated := httptest.NewRecorder()
+	handler.ServeHTTP(updated, switchBack)
+	if updated.Code != http.StatusSeeOther || updated.Result().Cookies()[0].Value != cookie.Value {
+		t.Fatal("updating preference did not preserve the profile")
+	}
+}
+
+func TestLegacyDatabaseMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE exercises (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL UNIQUE,
+			level TEXT NOT NULL, week INTEGER NOT NULL, skill TEXT NOT NULL, prompt TEXT NOT NULL,
+			code TEXT NOT NULL, hint TEXT NOT NULL, solution TEXT NOT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);
+			CREATE TABLE attempts (id INTEGER PRIMARY KEY AUTOINCREMENT, student TEXT NOT NULL,
+			exercise_id INTEGER NOT NULL REFERENCES exercises(id), mode TEXT NOT NULL, response TEXT NOT NULL,
+			feedback TEXT NOT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);
+			INSERT INTO exercises (title, level, week, skill, prompt, code, hint, solution)
+			VALUES ('Legacy', 'Beginner', 1, 'Skill', 'Prompt', 'Code', 'Hint', 'Solution');
+			INSERT INTO attempts (student, exercise_id, mode, response, feedback) VALUES ('Student', 1, 'diagnose', 'Response', 'Feedback');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	for i := 0; i < 2; i++ {
+		db, err = openDatabase(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var language, response string
+		err = db.QueryRow(`SELECT exercises.language, attempts.response FROM exercises JOIN attempts ON exercises.id = attempts.exercise_id WHERE exercises.title = 'Legacy'`).Scan(&language, &response)
+		if err != nil || language != "Python" || response != "Response" {
+			t.Fatalf("legacy data = %q, %q, %v", language, response, err)
+		}
+		db.Close()
+	}
+}
+
+func TestGoGenerationAndFeedback(t *testing.T) {
+	var systems []string
+	anthropic := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			System string `json:"system"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+		}
+		systems = append(systems, request.System)
+		if len(systems) == 1 {
+			fmt.Fprint(w, `{"content":[{"type":"text","text":"{\"title\":\"Generated Go\",\"week\":4,\"skill\":\"loops\",\"prompt\":\"Find the flaw.\",\"code\":\"func main() {}\",\"hint\":\"Trace it.\",\"solution\":\"Check the loop.\"}"}]}`)
+		} else {
+			fmt.Fprint(w, `{"content":[{"type":"text","text":"Feedback"}]}`)
+		}
+	}))
+	defer anthropic.Close()
+	a, db := testApp(t)
+	a.anthropic.apiKey, a.anthropic.endpoint = "test-key", anthropic.URL
+	form := url.Values{"language": {"Go"}, "week": {"4"}, "skill": {"loops"}, "reference": {"func main() {}"}}
+	request := httptest.NewRequest(http.MethodPost, "/instructor/generate", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	a.routes().ServeHTTP(response, request)
+	if response.Code != http.StatusSeeOther {
+		t.Fatalf("generation returned %d: %s", response.Code, response.Body.String())
+	}
+	var id int
+	var language string
+	if err := db.QueryRow(`SELECT id, language FROM exercises WHERE title = 'Generated Go'`).Scan(&id, &language); err != nil || language != "Go" {
+		t.Fatalf("generated language = %q, err = %v", language, err)
+	}
+	attempt := url.Values{"exercise_id": {fmt.Sprint(id)}, "mode": {"diagnose"}, "response": {"Trace the loop"}}
+	request = httptest.NewRequest(http.MethodPost, "/attempts", strings.NewReader(attempt.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response = httptest.NewRecorder()
+	a.routes().ServeHTTP(response, request)
+	if response.Code != http.StatusOK || len(systems) != 2 || !strings.Contains(systems[0], "Go debugging exercises") || !strings.Contains(systems[1], "Go bootcamp") {
+		t.Fatalf("Go AI requests: status %d, prompts %q", response.Code, systems)
+	}
+}
+
+func TestProblemLanguages(t *testing.T) {
+	problems, err := decodeProblems(strings.NewReader(`[{"title":"Go import","language":"Go","level":"Beginner","week":1,"skill":"Loops","prompt":"Prompt","code":"func main() {}","hint":"Hint","solution":"Solution"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, db := testApp(t)
+	if count, err := importProblems(db, problems); err != nil || count != 1 {
+		t.Fatalf("import = %d, %v", count, err)
+	}
+	var language string
+	if err := a.db.QueryRow(`SELECT language FROM exercises WHERE title = 'Go import'`).Scan(&language); err != nil || language != "Go" {
+		t.Fatalf("import language = %q, %v", language, err)
+	}
+	_, err = decodeProblems(strings.NewReader(`[{"title":"Bad","language":"Java","level":"Beginner","week":1,"skill":"Loops","prompt":"Prompt","code":"code","hint":"Hint","solution":"Solution"}]`))
+	if err == nil {
+		t.Fatal("unsupported import language accepted")
+	}
+}
 func TestSeededExercises(t *testing.T) {
 	a, _ := testApp(t)
 	exercises, err := listExercises(a.db)
@@ -37,6 +183,9 @@ func TestSeededExercises(t *testing.T) {
 	}
 	beginner, medium := 0, 0
 	for _, exercise := range exercises {
+		if exercise.Language != "Python" {
+			continue
+		}
 		switch exercise.Level {
 		case "Beginner":
 			beginner++
